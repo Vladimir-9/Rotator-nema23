@@ -1,79 +1,114 @@
 // ==================== ПИНЫ ====================
-const int stepPin = 3;
-const int dirPin = 2;
-const int enablePin = 6;   // ENA- на TB6600
+const int stepPin = 3;          // PUL+ на TB6600
+const int dirPin = 2;           // DIR+ на TB6600
+const int enablePin = 6;        // ENA- на TB6600
 
-const int pedalLeftPin = 4;
-const int pedalRightPin = 5;
-const int potPin = A0;
+const int pedalLeftPin = 4;     // Левая педаль (на GND при нажатии)
+const int pedalRightPin = 5;    // Правая педаль (на GND при нажатии)
+const int holdButtonPin = 7;    // Кнопка Hold (на GND при нажатии)
+
+const int potPin = A0;          // Потенциометр (средний вывод)
 
 // ==================== НАСТРОЙКИ СКОРОСТИ ====================
-const int DELAY_MAX_US = 3000;
-const int DELAY_MIN_US = 500;
+const int DELAY_MAX_US = 8000;   // Максимальная задержка = минимальная скорость
+const int DELAY_MIN_US = 2000;    // Минимальная задержка = максимальная скорость
+
+// ==================== ПЕРЕМЕННЫЕ ====================
+bool wasRunning = false;         // Был ли мотор включен в прошлом цикле
+bool holdActive = false;         // Включено ли принудительное удержание
+bool lastButtonState = HIGH;     // Последнее состояние кнопки (для антидребезга)
 
 // ==================== SETUP ====================
 void setup() {
   pinMode(stepPin, OUTPUT);
   pinMode(dirPin, OUTPUT);
   pinMode(enablePin, OUTPUT);
-  
+
   pinMode(pedalLeftPin, INPUT_PULLUP);
   pinMode(pedalRightPin, INPUT_PULLUP);
-  
-  // ✅ ВЫКЛЮЧАЕМ мотор при старте (LOW, потому что по вашему тесту ENA- на GND = свободен)
-  digitalWrite(enablePin, LOW);   // LOW = 0V = мотор свободен
+  pinMode(holdButtonPin, INPUT_PULLUP);
+
+  // Стартуем с выключенным драйвером (мотор свободен)
+  digitalWrite(enablePin, LOW);
   digitalWrite(stepPin, LOW);
-  
+
   delay(100);
 }
 
 // ==================== LOOP ====================
 void loop() {
-  // --- 1. Читаем потенциометр ---
+  // --- 1. Обработка кнопки Hold (переключение режима по нажатию) ---
+  bool currentButtonState = digitalRead(holdButtonPin);
+
+  // Если кнопка была нажата (LOW), а в прошлый раз была HIGH — переключаем
+  if (currentButtonState == LOW && lastButtonState == HIGH) {
+    holdActive = !holdActive;     // Инвертируем состояние удержания
+    delay(50);                    // Простая защита от дребезга
+  }
+  lastButtonState = currentButtonState;
+
+  // --- 2. Читаем потенциометр (скорость вращения) ---
   int potValue = analogRead(potPin);
   int stepDelay = map(potValue, 0, 1023, DELAY_MAX_US, DELAY_MIN_US);
-  
-  // --- 2. Читаем педали ---
+
+  // --- 3. Читаем педали ---
   bool leftPressed = (digitalRead(pedalLeftPin) == LOW);
   bool rightPressed = (digitalRead(pedalRightPin) == LOW);
-  
-  // --- 3. Определяем направление ---
+
+  // --- 4. Определяем, нужно ли вращать и куда ---
   bool shouldRun = false;
-  
+
   if (leftPressed == rightPressed) {
+    // Обе нажаты или обе отпущены — стоим
     shouldRun = false;
   }
   else if (leftPressed) {
+    // Только левая — вращаем влево
     digitalWrite(dirPin, LOW);
     shouldRun = true;
   }
   else if (rightPressed) {
+    // Только правая — вращаем вправо
     digitalWrite(dirPin, HIGH);
     shouldRun = true;
   }
-  
-  // --- 4. Управление драйвером (ЕДИНСТВЕННОЕ МЕСТО, ГДЕ МЕНЯЕТСЯ ENA) ---
-  static bool wasRunning = false;
-  
-  if (shouldRun && !wasRunning) {
-    // Начинаем движение → ВКЛЮЧАЕМ мотор (HIGH = зажат)
-    digitalWrite(enablePin, HIGH);
-    delayMicroseconds(100);
-  }
-  else if (!shouldRun && wasRunning) {
-    // Останавливаемся → ВЫКЛЮЧАЕМ мотор (LOW = свободен)
-    digitalWrite(enablePin, LOW);
-  }
-  wasRunning = shouldRun;
-  
-  // --- 5. Управление двигателем ---
+
+  // --- 5. Управление драйвером (ENA) ---
+  // HIGH = драйвер включен (мотор зажат или крутится)
+  // LOW  = драйвер выключен (мотор свободен)
+
   if (shouldRun) {
+    // Мотор должен вращаться — включаем драйвер всегда
+    digitalWrite(enablePin, HIGH);
+  }
+  else {
+    // Мотор стоит — решаем по кнопке Hold
+    if (holdActive) {
+      // Принудительное удержание включено: драйвер остается включенным
+      // ВНИМАНИЕ: Если на драйвере включен SW4 (Half Current mode),
+      // то через ~1 секунду ток удержания автоматически снизится до 50%
+      digitalWrite(enablePin, HIGH);
+    } else {
+      // Принудительное удержание выключено: драйвер выключен, вал свободен
+      digitalWrite(enablePin, LOW);
+    }
+  }
+
+  // --- 6. Управление двигателем (подача шагов) ---
+  if (shouldRun) {
+    // Подаем один шаг
     digitalWrite(stepPin, HIGH);
     delayMicroseconds(10);
     digitalWrite(stepPin, LOW);
+
+    // Пауза до следующего шага (скорость вращения)
     delayMicroseconds(stepDelay);
   }
   else {
+    // Мотор стоит — небольшая пауза, чтобы не грузить процессор
     delay(1);
   }
+
+  // Запоминаем состояние для следующего цикла
+  wasRunning = shouldRun;
 }
